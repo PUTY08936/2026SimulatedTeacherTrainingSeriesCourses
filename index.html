@@ -1,0 +1,431 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, collection, doc, setDoc, onSnapshot, addDoc, query, where, Timestamp, getDocs } from 'firebase/firestore';
+import { Calendar, User, Clock, CheckCircle, AlertCircle, MapPin, Users, Loader2, Download, ShieldCheck, RefreshCw, Key, X, Phone, Mail, Building2, Briefcase } from 'lucide-react';
+
+// --- Firebase 初始化 ---
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+const app = firebaseConfig ? initializeApp(firebaseConfig) : null;
+const auth = app ? getAuth(app) : null;
+const db = app ? getFirestore(app) : null;
+
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'ntuh-yl-sim-2026-official';
+
+// 課程資料：截止日期已修正為課程前 3 天 (例如 5/4 課程，5/1 23:59 截止)
+const COURSES = [
+  {
+    id: 'course-05',
+    month: '五月份',
+    date: '2026-05-04',
+    time: '10:00-12:00',
+    title: '臨床資源管理與急救分工: TRM理論與實務應用',
+    instructor: '臺大醫院雲林分院 教學研究部 王莨惟 主治醫師',
+    assistant: '臺大醫院雲林分院 護理部RRT 游文英 護理長',
+    regStart: '2026-04-15T00:00:00',
+    regEnd: '2026-05-01T23:59:59', // 5/4 課程，5/1 截止
+    limit: 5
+  },
+  {
+    id: 'course-06',
+    month: '六月份',
+    date: '2026-06-16',
+    time: '10:00-12:00',
+    title: '領導與組織: 從臨床案例中刻意練習管理工具',
+    instructor: '嘉義基督教醫院 臨床技能中心 鄭凱元 主任',
+    assistant: '臺大醫院雲林分院 急診醫學部 吳明翰 主治醫師',
+    regStart: '2026-05-15T00:00:00',
+    regEnd: '2026-06-13T23:59:59', // 6/16 課程，6/13 截止
+    limit: 5
+  },
+  {
+    id: 'course-07',
+    month: '七月份',
+    date: '2026-07-14',
+    time: '14:00-16:00',
+    title: '臨床團隊溝通與守望相助: 提升協作效能',
+    instructor: '彰化基督教醫院 教學部 陳椿宜 主治醫師',
+    assistant: '臺大醫院雲林分院 護理部 崔若昀 護理長',
+    regStart: '2026-06-15T00:00:00',
+    regEnd: '2026-07-11T23:59:59', // 7/14 課程，7/11 截止
+    limit: 5
+  },
+  {
+    id: 'course-08',
+    month: '八月份',
+    date: '2026-08-18',
+    time: '10:00-12:00',
+    title: '特殊外傷案例模擬: 資源管理與團隊合作的挑戰',
+    instructor: '嘉義基督教醫院 臨床技能中心 鄭凱元 主任',
+    assistant: '臺大醫院雲林分院 急診醫學部 陳奕融 主治醫師',
+    regStart: '2026-07-15T00:00:00',
+    regEnd: '2026-08-15T23:59:59', // 8/18 課程，8/15 截止
+    limit: 5
+  },
+  {
+    id: 'course-09',
+    month: '九月份',
+    date: '2026-09-22',
+    time: '09:00-11:00',
+    title: '特殊急救案例模擬: 高壓場景中的決策與回饋',
+    instructor: '臺大醫院雲林分院 教學研究部 張鈞傑 主治醫師',
+    assistant: '臺大醫院雲林分院 急診醫學部 李安阜 主治醫師',
+    regStart: '2026-08-20T00:00:00',
+    regEnd: '2026-09-19T23:59:59', // 9/22 課程，9/19 截止
+    limit: 5
+  },
+  {
+    id: 'course-10',
+    month: '十月份',
+    date: '2026-10-07',
+    time: '13:30-15:30',
+    title: '跨院區團隊講師交叉訓練: 資源共享與經驗交流',
+    instructor: '臺大醫院雲林分院 教學研究部 李欣諭 主治醫師',
+    assistant: '臺大醫院雲林分院 急診醫學部 李鴻瑋 主治醫師',
+    regStart: '2026-09-15T00:00:00',
+    regEnd: '2026-10-04T23:59:59', // 10/07 課程，10/04 截止
+    limit: 5
+  }
+];
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [registrations, setRegistrations] = useState({});
+  const [selectedCourse, setSelectedCourse] = useState(null);
+  const [formData, setFormData] = useState({ 
+    name: '', 
+    jobTitle: '', 
+    hospital: '', 
+    unit: '', 
+    phone: '', 
+    email: '' 
+  });
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [msg, setMsg] = useState({ type: '', text: '' });
+  const [logoError, setLogoError] = useState(false);
+  
+  const [isAdminMode, setIsAdminMode] = useState(false);
+  const [showAdminLogin, setShowAdminLogin] = useState(false);
+  const [adminPassword, setAdminPassword] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
+
+  useEffect(() => {
+    if (!auth) return;
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (e) {
+        console.error("Auth initialization failed:", e);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user || !db) return;
+    const regRef = collection(db, 'artifacts', appId, 'public', 'data', 'registrations');
+    const unsubscribe = onSnapshot(regRef, (snapshot) => {
+      const counts = {};
+      snapshot.docs.forEach(doc => {
+        const d = doc.data();
+        if (d.courseId) counts[d.courseId] = (counts[d.courseId] || 0) + 1;
+      });
+      setRegistrations(counts);
+    }, (error) => {
+      console.error("Firestore Error:", error.message);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  const getStatus = (course) => {
+    const now = new Date();
+    const start = new Date(course.regStart);
+    const end = new Date(course.regEnd);
+    const count = registrations[course.id] || 0;
+    
+    if (now < start) return 'pending';
+    if (now > end) return 'expired'; // 此處邏輯包含課程日前 3 天截止
+    if (count >= course.limit) return 'full';
+    return 'open';
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!db || !auth || !auth.currentUser) {
+        setMsg({ type: 'error', text: '系統正在建立安全連線，請稍候再試。' });
+        return;
+    }
+    if (!selectedCourse) return;
+    setIsSubmitting(true);
+    setMsg({ type: '', text: '' });
+
+    try {
+      const targetCollection = collection(db, 'artifacts', appId, 'public', 'data', 'registrations');
+      await addDoc(targetCollection, {
+        ...formData,
+        courseId: selectedCourse.id,
+        courseTitle: selectedCourse.title,
+        timestamp: Timestamp.now(),
+        userId: auth.currentUser.uid
+      });
+      setMsg({ type: 'success', text: '報名成功！後續將由承辦單位與您聯繫。' });
+      setFormData({ name: '', jobTitle: '', hospital: '', unit: '', phone: '', email: '' });
+      setTimeout(() => { setSelectedCourse(null); setMsg({ type: '', text: '' }); }, 2500);
+    } catch (e) {
+      setMsg({ type: 'error', text: `報名失敗：${e.code === 'permission-denied' ? '權限受限' : '網路異常'}` });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (!user || !db) return;
+    setIsExporting(true);
+    try {
+      const snap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'registrations'));
+      const data = snap.docs.map(doc => doc.data());
+      let csv = "\uFEFF報名時間,課程主題,姓名,職稱,醫院,單位,電話,Email\n";
+      data.forEach(i => {
+        csv += `${i.timestamp?.toDate().toLocaleString()},"${i.courseTitle}",${i.name},${i.jobTitle},${i.hospital},${i.unit},${i.phone},${i.email}\n`;
+      });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      link.download = `課程報名名冊_${new Date().toISOString().split('T')[0]}.csv`;
+      link.click();
+    } finally { setIsExporting(false); }
+  };
+
+  const NTUFallbackLogo = () => (
+    <svg width="60" height="60" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <circle cx="50" cy="50" r="48" fill="white" stroke="#004184" strokeWidth="4"/>
+      <rect x="42" y="20" width="16" height="60" fill="#e30022"/>
+      <rect x="20" y="42" width="60" height="16" fill="#e30022"/>
+    </svg>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 font-sans pb-12 text-slate-900">
+      <div className="bg-[#004184] h-2 w-full"></div>
+      
+      <div className="max-w-4xl mx-auto px-4 pt-8">
+        {/* Header */}
+        <header className="bg-white rounded-[2rem] shadow-xl shadow-slate-200/60 overflow-hidden mb-8 border border-slate-100">
+          <div className="p-8 md:p-12">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
+              <div className="flex items-center gap-4">
+                <div className="bg-white p-1 rounded-xl shadow-sm border border-slate-50 flex items-center justify-center overflow-hidden min-w-[64px]">
+                  {!logoError ? (
+                    <img src="LOGO(台大醫院).jpg" alt="Logo" className="h-16 w-auto object-contain" onError={() => setLogoError(true)} />
+                  ) : <NTUFallbackLogo />}
+                </div>
+                <div>
+                  <h1 className="text-2xl md:text-3xl font-black text-[#004184] tracking-tight">2026 擬真師培系列課程</h1>
+                  <p className="text-slate-500 font-bold mt-1 text-xs md:text-sm flex items-center gap-1.5">
+                    <MapPin size={16} className="text-[#00989d]" /> 臺大醫院雲林分院 虎尾院區 臨床技能中心
+                  </p>
+                </div>
+              </div>
+              <button 
+                onClick={() => isAdminMode ? setIsAdminMode(false) : setShowAdminLogin(true)}
+                className={`transition-colors ${isAdminMode ? 'text-red-500' : 'text-slate-100 hover:text-slate-300'}`}
+              >
+                <ShieldCheck size={28}/>
+              </button>
+            </div>
+          </div>
+          <div className="bg-[#00989d] px-8 py-3 text-white text-xs font-black tracking-widest text-center flex items-center justify-center gap-2">
+             教學研究部、品質管理中心 聯合主辦
+          </div>
+        </header>
+
+        {isAdminMode && (
+          <div className="mb-8 p-6 bg-[#004184] rounded-[2rem] shadow-xl text-white flex flex-col md:flex-row justify-between items-center gap-4 animate-in slide-in-from-top-4">
+            <div className="flex items-center gap-3">
+              <Users className="text-[#00989d]" />
+              <span className="font-black">管理員模式：已登入</span>
+            </div>
+            <button onClick={handleExportExcel} disabled={isExporting} className="bg-[#00989d] hover:bg-[#00b0b5] px-6 py-2.5 rounded-xl font-black flex items-center gap-2 transition-all">
+              {isExporting ? <Loader2 className="animate-spin" size={18}/> : <Download size={18}/>}
+              匯出名冊 (.csv)
+            </button>
+          </div>
+        )}
+
+        {/* Course List */}
+        <div className="grid gap-6">
+          {COURSES.map((course) => {
+            const status = getStatus(course);
+            const count = registrations[course.id] || 0;
+            const isFull = count >= course.limit;
+            
+            return (
+              <div key={course.id} className={`bg-white rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden transition-all ${selectedCourse?.id === course.id ? 'ring-2 ring-[#00989d]' : ''}`}>
+                <div className="md:flex">
+                  <div className={`p-8 md:w-40 flex flex-col justify-center items-center text-center ${
+                    status === 'open' ? 'bg-[#004184] text-white' : 'bg-slate-100 text-slate-400'
+                  }`}>
+                    <span className="text-xs font-black uppercase tracking-widest mb-1 opacity-80">{course.month}</span>
+                    <span className="text-5xl font-black leading-none">{course.date.split('-')[2]}</span>
+                    <div className="h-0.5 w-6 bg-current opacity-30 my-4 rounded-full"></div>
+                    <span className="text-xs font-bold flex items-center gap-1"><Clock size={12}/> {course.time}</span>
+                  </div>
+                  
+                  <div className="p-8 md:flex-1 flex flex-col justify-between gap-6">
+                    <div>
+                      <h3 className="text-xl font-black text-slate-800 mb-4 leading-tight">{course.title}</h3>
+                      <div className="space-y-2">
+                        <p className="text-sm font-bold text-slate-700 flex items-start gap-2">
+                          <User size={16} className="text-[#00989d] shrink-0 mt-0.5"/> {course.instructor}
+                        </p>
+                        <p className="text-xs text-slate-400 font-medium ml-6">助教：{course.assistant}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col md:flex-row items-center gap-6 pt-6 border-t border-slate-50">
+                      <div className="flex-1 w-full text-xs font-bold">
+                         <div className="flex justify-between mb-1.5">
+                           <span className="text-slate-400 uppercase tracking-wider">目前報名人數</span>
+                           <span className={isFull ? 'text-red-500' : 'text-[#004184]'}>{count} / {course.limit}</span>
+                         </div>
+                         <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div className={`h-full transition-all duration-1000 ${isFull ? 'bg-red-500' : 'bg-[#00989d]'}`} style={{width: `${(count/course.limit)*100}%`}}></div>
+                         </div>
+                         <p className="text-[10px] text-slate-400 mt-2 font-medium italic">※ 額滿或課程前 3 天自動截止報名</p>
+                      </div>
+
+                      {status === 'open' ? (
+                        <button onClick={() => setSelectedCourse(course)} className="w-full md:w-auto px-10 py-4 bg-[#004184] text-white rounded-2xl font-black hover:bg-blue-800 shadow-lg shadow-blue-50 transition-all active:scale-95">
+                          立即報名
+                        </button>
+                      ) : (
+                        <div className={`w-full md:w-auto px-6 py-4 rounded-2xl font-black border text-center text-xs ${
+                          status === 'pending' ? 'bg-amber-50 text-amber-600 border-amber-100' :
+                          status === 'full' ? 'bg-red-50 text-red-500 border-red-100' :
+                          'bg-slate-50 text-slate-400 border-slate-200'
+                        }`}>
+                          {status === 'pending' ? `報名於 ${course.regStart.split('T')[0]} 開放` :
+                           status === 'full' ? '名額已滿' : '報名已截止'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Footer */}
+        <footer className="mt-12 mb-8">
+          <div className="bg-slate-200/40 p-8 rounded-[2rem] border border-slate-200/50 flex flex-col md:flex-row justify-between items-center gap-6 text-slate-600">
+            <div className="text-center md:text-left">
+              <p className="text-xs font-black text-slate-400 uppercase tracking-widest mb-1">系統維護與聯絡</p>
+              <div className="flex flex-wrap justify-center md:justify-start gap-4 mt-2">
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <User size={16} className="text-[#004184]"/> 承辦人：李貞汝 0911-358-973 / 吳采螢 #571403
+                </div>
+              </div>
+            </div>
+            <div className="text-center md:text-right">
+              <p className="text-[10px] font-black text-slate-300 uppercase tracking-[0.2em]">National Taiwan University Hospital Yunlin Branch</p>
+              <p className="text-[10px] text-slate-400 mt-1">© 2026 教學研究部 版權所有</p>
+            </div>
+          </div>
+        </footer>
+      </div>
+
+      {/* Admin Login Modal */}
+      {showAdminLogin && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-[100]">
+          <div className="bg-white rounded-[2.5rem] w-full max-sm-sm overflow-hidden shadow-2xl">
+            <div className="p-8 text-center bg-slate-50">
+              <div className="w-16 h-16 bg-[#004184] text-white rounded-2xl flex items-center justify-center mx-auto mb-4"><Key size={32}/></div>
+              <h2 className="text-2xl font-black text-slate-800">管理登入</h2>
+            </div>
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              if (adminPassword === '2026admin') { setIsAdminMode(true); setShowAdminLogin(false); setAdminPassword(''); }
+              else { alert('密碼錯誤'); }
+            }} className="p-8 space-y-4">
+              <input type="password" required value={adminPassword} onChange={e => setAdminPassword(e.target.value)} placeholder="請輸入管理密碼" className="w-full px-6 py-4 bg-slate-50 border-2 border-slate-100 rounded-2xl outline-none focus:border-[#004184] font-bold text-center text-xl tracking-widest" />
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setShowAdminLogin(false)} className="flex-1 py-4 font-bold text-slate-400">取消</button>
+                <button type="submit" className="flex-2 py-4 bg-[#004184] text-white rounded-2xl font-black px-8">確認</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Registration Modal */}
+      {selectedCourse && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-4 z-[100] overflow-y-auto">
+          <div className="bg-white rounded-[2.5rem] w-full max-w-md my-8 overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="bg-[#004184] p-8 text-white relative">
+              <button onClick={() => setSelectedCourse(null)} className="absolute top-6 right-6 p-2 hover:bg-white/10 rounded-full transition-colors"><X size={20}/></button>
+              <p className="text-[#00989d] text-xs font-black uppercase tracking-widest mb-1">{selectedCourse.month}課程報名</p>
+              <h2 className="text-xl font-black leading-tight pr-8">{selectedCourse.title}</h2>
+            </div>
+            
+            <form onSubmit={handleSubmit} className="p-8 space-y-4">
+              {msg.text && (
+                <div className={`p-4 rounded-2xl flex items-start gap-3 text-sm font-bold ${
+                  msg.type === 'success' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
+                }`}>
+                  {msg.type === 'success' ? <CheckCircle size={20}/> : <AlertCircle size={20}/>}
+                  <p>{msg.text}</p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-black text-slate-400 ml-1 flex items-center gap-1"><User size={12}/> 1.姓名</label>
+                  <input required className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-xl focus:border-[#004184] outline-none font-bold" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} placeholder="姓名" />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-black text-slate-400 ml-1 flex items-center gap-1"><Briefcase size={12}/> 2.職稱</label>
+                  <input required className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-xl focus:border-[#004184] outline-none font-bold" value={formData.jobTitle} onChange={e => setFormData({...formData, jobTitle: e.target.value})} placeholder="職稱" />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-black text-slate-400 ml-1 flex items-center gap-1"><Building2 size={12}/> 3.醫院</label>
+                <input required className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-xl focus:border-[#004184] outline-none font-bold" value={formData.hospital} onChange={e => setFormData({...formData, hospital: e.target.value})} placeholder="所屬醫院名稱" />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-black text-slate-400 ml-1 flex items-center gap-1"><Users size={12}/> 4.單位</label>
+                <input required className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-xl focus:border-[#004184] outline-none font-bold" value={formData.unit} onChange={e => setFormData({...formData, unit: e.target.value})} placeholder="所屬部門/科別" />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-black text-slate-400 ml-1 flex items-center gap-1"><Phone size={12}/> 5.電話</label>
+                <input required type="tel" className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-xl focus:border-[#004184] outline-none font-bold" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} placeholder="聯絡手機或分機" />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-black text-slate-400 ml-1 flex items-center gap-1"><Mail size={12}/> 6.MAIL</label>
+                <input required type="email" className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-xl focus:border-[#004184] outline-none font-bold" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} placeholder="通知信件發送用" />
+              </div>
+
+              <div className="pt-4">
+                <button disabled={isSubmitting || msg.type === 'success'} className="w-full py-4 bg-[#00989d] text-white rounded-2xl font-black hover:bg-[#00b0b5] shadow-xl shadow-green-100 transition-all flex justify-center items-center gap-2">
+                  {isSubmitting ? <Loader2 className="animate-spin" /> : '確認報名'}
+                </button>
+                <p className="text-[10px] text-center text-slate-400 mt-4 font-medium italic">您的個人資料僅供本次課程聯繫與保險使用</p>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
